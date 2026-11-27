@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables
+.env
+.env.*
+
+# Model and dataset caches
+models/
+datasets/*
+!datasets/README.md
+!datasets/manifests/
+
+# Hugging Face cache
+.cache/
+huggingface/
+
+# Experiment outputs
+results/*
+!results/.gitkeep
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

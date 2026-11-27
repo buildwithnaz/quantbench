@@ -1,0 +1,15 @@
+
+[
+  {
+    "prompt_id": "P001",
+    "prompt": "Explain the difference between CPU and GPU in simple terms."
+  },
+  {
+    "prompt_id": "P002",
+    "prompt": "Explain how a transformer neural network processes text."
+  },
+  {
+    "prompt_id": "P003",
+    "prompt": "What is quantization in large language models, and why is it useful?"
+  }
+]

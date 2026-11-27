@@ -1,0 +1,23 @@
+experiment_id: QB001
+name: Qwen 0.5B FP16 Baseline
+description: Initial Transformers FP16 inference baseline.
+
+backend: transformers
+
+model_id: Qwen/Qwen2.5-0.5B-Instruct
+precision: fp16
+device: cuda
+
+prompts_file: prompts/benchmark_prompts.json
+
+generation:
+  max_new_tokens: 80
+  temperature: 0.0
+  do_sample: false
+  seed: 42
+
+benchmark:
+  warmup_runs: 2
+  measurement_runs: 5
+  batch_size: 1
+  concurrency: 1
