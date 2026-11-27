@@ -4,12 +4,14 @@ import json
 from quantbench_engine.core.config import load_experiment_config
 from quantbench_engine.core.experiment_manager import ExperimentManager
 from quantbench_engine.runners.transformers_runner import TransformersRunner
+from quantbench_engine.storage.results import ResultStore
+
+
+CONFIG_PATH = "configs/experiments/qb001_fp16.yaml"
 
 
 def main() -> None:
-    config = load_experiment_config(
-        "configs/experiments/qb001_fp16.yaml"
-    )
+    config = load_experiment_config(CONFIG_PATH)
 
     runner = TransformersRunner(config)
 
@@ -37,22 +39,10 @@ def main() -> None:
     )
 
     print("\n===== AGGREGATE METRICS =====")
-
-    print(
-        json.dumps(
-            report.aggregates,
-            indent=2,
-        )
-    )
+    print(json.dumps(report.aggregates, indent=2))
 
     print("\n===== PER-PROMPT METRICS =====")
-
-    print(
-        json.dumps(
-            report.per_prompt_metrics,
-            indent=2,
-        )
-    )
+    print(json.dumps(report.per_prompt_metrics, indent=2))
 
     print("\n===== INDIVIDUAL RUNS =====")
 
@@ -68,22 +58,23 @@ def main() -> None:
             continue
 
         print("Status: SUCCESS")
-
         print("Latency metrics:")
-        print(
-            json.dumps(
-                run.latency_metrics,
-                indent=2,
-            )
-        )
-
+        print(json.dumps(run.latency_metrics, indent=2))
         print("Throughput metrics:")
-        print(
-            json.dumps(
-                run.throughput_metrics,
-                indent=2,
-            )
-        )
+        print(json.dumps(run.throughput_metrics, indent=2))
+
+    result_store = ResultStore()
+    run_dir = result_store.save(
+        report=report,
+        config=config,
+        config_path=CONFIG_PATH,
+    )
+
+    print("\n===== RESULTS SAVED =====")
+    print("Run directory:", run_dir.resolve())
+    print("Files:")
+    for path in sorted(run_dir.iterdir()):
+        print(" -", path.name)
 
 
 if __name__ == "__main__":
