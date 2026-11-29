@@ -1,7 +1,7 @@
 
 [project]
 name = "quantbench-engine"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hardware-aware LLM inference benchmarking and optimization platform"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
