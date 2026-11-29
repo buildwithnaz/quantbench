@@ -1,13 +1,19 @@
 
+from __future__ import annotations
+
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from quantbench_engine.core.config import ExperimentConfig
+from quantbench_engine.metrics.energy import energy_metrics as calculate_energy_metrics
 from quantbench_engine.metrics.latency import latency_metrics
+from quantbench_engine.metrics.memory import memory_metrics as calculate_memory_metrics
 from quantbench_engine.metrics.statistics import summarize
 from quantbench_engine.metrics.throughput import throughput_metrics
+from quantbench_engine.monitoring.monitor_manager import MonitorManager
+from quantbench_engine.monitoring.torch_memory_monitor import TorchMemoryMonitor
 from quantbench_engine.runners.base import (
     BaseRunner,
     GenerationRequest,
@@ -56,7 +62,9 @@ class ExperimentReport:
 
     runs: list[MeasuredRun] = field(default_factory=list)
 
-    # Backward-compatible reporting properties.
+    memory_metrics: dict[str, Any] = field(default_factory=dict)
+    energy_metrics: dict[str, Any] = field(default_factory=dict)
+    torch_memory_metrics: dict[str, Any] = field(default_factory=dict)
 
     @property
     def warmup_runs(self) -> int:
@@ -82,9 +90,17 @@ class ExperimentManager:
         self,
         config: ExperimentConfig,
         runner: BaseRunner,
+        monitor_manager: MonitorManager | None = None,
     ) -> None:
         self.config = config
         self.runner = runner
+        self.monitor_manager = monitor_manager
+
+        self.telemetry_samples: list[dict[str, Any]] = []
+        self.torch_memory_monitor = TorchMemoryMonitor(
+            device=config.device
+        )
+        self.torch_memory_metrics: dict[str, Any] = {}
 
     def _load_prompts(self) -> list[dict[str, str]]:
         """Load and validate the benchmark prompt file."""
@@ -281,16 +297,41 @@ class ExperimentManager:
         warmup_requests = 0
         runtime_info: RuntimeInfo | None = None
 
+        self.telemetry_samples = []
+        self.torch_memory_metrics = {}
+
         self.runner.load_model()
 
         try:
             runtime_info = self.runner.get_runtime_info()
 
+            # Warmups are deliberately excluded from telemetry
+            # and PyTorch peak-memory measurements.
             warmup_requests = self._run_warmups(prompts)
 
-            for prompt_item in prompts:
-                prompt_runs = self._measure_prompt(prompt_item)
-                measured_runs.extend(prompt_runs)
+            # Reset CUDA allocator peak counters after warmups.
+            self.torch_memory_monitor.reset_peak_stats()
+
+            # Collect telemetry only during measured inference.
+            if self.monitor_manager is not None:
+                self.monitor_manager.start()
+
+            try:
+                for prompt_item in prompts:
+                    prompt_runs = self._measure_prompt(prompt_item)
+                    measured_runs.extend(prompt_runs)
+
+            finally:
+                if self.monitor_manager is not None:
+                    self.telemetry_samples = (
+                        self.monitor_manager.stop()
+                    )
+
+            # Collect PyTorch allocator statistics while the model
+            # is still loaded, before runner.unload_model().
+            self.torch_memory_metrics = (
+                self.torch_memory_monitor.collect()
+            )
 
             runtime_info = self.runner.get_runtime_info()
 
@@ -316,6 +357,26 @@ class ExperimentManager:
             measured_runs
         )
 
+        # Calculate experiment-level memory and energy metrics
+        # from the raw telemetry collected during measured runs.
+        memory_results = calculate_memory_metrics(
+            self.telemetry_samples
+        )
+
+        expected_interval_seconds = 0.5
+
+        if self.monitor_manager is not None:
+            expected_interval_seconds = getattr(
+                self.monitor_manager,
+                "interval_seconds",
+                expected_interval_seconds,
+            )
+
+        energy_results = calculate_energy_metrics(
+            self.telemetry_samples,
+            expected_interval_seconds=expected_interval_seconds,
+        )
+
         model_load_seconds = runtime_info.metadata.get(
             "model_load_seconds"
         )
@@ -335,4 +396,7 @@ class ExperimentManager:
             aggregate_metrics=aggregate_metrics,
             per_prompt_metrics=per_prompt_metrics,
             runs=measured_runs,
+            memory_metrics=memory_results,
+            energy_metrics=energy_results,
+            torch_memory_metrics=self.torch_memory_metrics,
         )
