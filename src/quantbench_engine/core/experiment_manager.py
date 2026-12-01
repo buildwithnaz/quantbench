@@ -298,7 +298,24 @@ class ExperimentManager:
         runtime_info: RuntimeInfo | None = None
 
         self.telemetry_samples = []
-        self.torch_memory_metrics = {}
+
+        # PyTorch allocator metrics do not track llama.cpp allocations.
+        uses_torch_allocator = self.config.backend != "llama_cpp"
+
+        if uses_torch_allocator:
+            self.torch_memory_metrics = {}
+        else:
+            self.torch_memory_metrics = {
+                "available": False,
+                "allocated_mib": None,
+                "reserved_mib": None,
+                "peak_allocated_mib": None,
+                "peak_reserved_mib": None,
+                "reason": (
+                    "llama.cpp uses GGML/CUDA allocations, which are not "
+                    "tracked by the PyTorch CUDA allocator."
+                ),
+            }
 
         self.runner.load_model()
 
@@ -309,8 +326,9 @@ class ExperimentManager:
             # and PyTorch peak-memory measurements.
             warmup_requests = self._run_warmups(prompts)
 
-            # Reset CUDA allocator peak counters after warmups.
-            self.torch_memory_monitor.reset_peak_stats()
+            # Reset PyTorch CUDA allocator peak counters after warmups.
+            if uses_torch_allocator:
+                self.torch_memory_monitor.reset_peak_stats()
 
             # Collect telemetry only during measured inference.
             if self.monitor_manager is not None:
@@ -327,11 +345,11 @@ class ExperimentManager:
                         self.monitor_manager.stop()
                     )
 
-            # Collect PyTorch allocator statistics while the model
-            # is still loaded, before runner.unload_model().
-            self.torch_memory_metrics = (
-                self.torch_memory_monitor.collect()
-            )
+            # Collect PyTorch allocator statistics only when applicable.
+            if uses_torch_allocator:
+                self.torch_memory_metrics = (
+                    self.torch_memory_monitor.collect()
+                )
 
             runtime_info = self.runner.get_runtime_info()
 
