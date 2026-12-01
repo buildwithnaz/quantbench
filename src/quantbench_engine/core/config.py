@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class GenerationConfig(BaseModel):
@@ -22,6 +22,22 @@ class BenchmarkConfig(BaseModel):
     measurement_runs: int = Field(default=5, ge=1)
     batch_size: int = Field(default=1, ge=1)
     concurrency: int = Field(default=1, ge=1)
+
+
+class QuantizationConfig(BaseModel):
+    """Configuration for BitsAndBytes quantization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Used by LLM.int8()
+    llm_int8_threshold: float = Field(default=6.0, ge=0.0)
+
+    # Used by 4-bit quantization
+    bnb_4bit_quant_type: Literal["nf4", "fp4"] = "nf4"
+    bnb_4bit_compute_dtype: Literal[
+        "fp16", "bf16", "fp32"
+    ] = "fp16"
+    bnb_4bit_use_double_quant: bool = False
 
 
 class ExperimentConfig(BaseModel):
@@ -61,6 +77,27 @@ class ExperimentConfig(BaseModel):
     benchmark: BenchmarkConfig = Field(
         default_factory=BenchmarkConfig
     )
+
+    quantization: QuantizationConfig = Field(
+        default_factory=QuantizationConfig
+    )
+
+    @model_validator(mode="after")
+    def validate_quantization_backend(self):
+        if self.precision in {"int8", "int4"}:
+            if self.backend != "transformers":
+                raise ValueError(
+                    "BitsAndBytes INT8/INT4 quantization currently "
+                    "requires the transformers backend."
+                )
+
+            if not self.device.startswith("cuda"):
+                raise ValueError(
+                    "BitsAndBytes INT8/INT4 experiments currently "
+                    "require a CUDA device."
+                )
+
+        return self
 
 
 def load_experiment_config(

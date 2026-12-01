@@ -1,0 +1,30 @@
+
+experiment_id: QB003
+name: Qwen 0.5B INT4 NF4 Quantization
+description: Qwen2.5-0.5B inference using BitsAndBytes 4-bit NF4 quantization.
+
+backend: transformers
+
+model_id: Qwen/Qwen2.5-0.5B-Instruct
+precision: int4
+device: cuda
+
+prompts_file: prompts/benchmark_prompts.json
+
+generation:
+  max_new_tokens: 80
+  temperature: 0.0
+  do_sample: false
+  seed: 42
+
+benchmark:
+  warmup_runs: 2
+  measurement_runs: 5
+  batch_size: 1
+  concurrency: 1
+
+quantization:
+  llm_int8_threshold: 6.0
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_compute_dtype: fp16
+  bnb_4bit_use_double_quant: false

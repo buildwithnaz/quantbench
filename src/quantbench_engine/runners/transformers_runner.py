@@ -1,11 +1,16 @@
 
 import gc
+import importlib.metadata
 import time
 from typing import Any
 
 import torch
 import transformers
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    BitsAndBytesConfig,
+)
 from transformers.generation.streamers import BaseStreamer
 
 from quantbench_engine.core.config import ExperimentConfig
@@ -46,11 +51,54 @@ class TransformersRunner(BaseRunner):
         self.tokenizer = None
         self.model = None
         self.model_load_seconds: float | None = None
+        self.quantization_metadata: dict[str, Any] = {}
 
     def _synchronize_device(self) -> None:
         """Synchronize CUDA operations when running on a CUDA device."""
-        if self.config.device.startswith("cuda") and torch.cuda.is_available():
+
+        if (
+            self.config.device.startswith("cuda")
+            and torch.cuda.is_available()
+        ):
             torch.cuda.synchronize()
+
+    def _get_quantization_config(self):
+        """Build the BitsAndBytes configuration for this experiment."""
+
+        precision = self.config.precision
+        quantization = self.config.quantization
+
+        if precision == "int8":
+            return BitsAndBytesConfig(
+                load_in_8bit=True,
+                llm_int8_threshold=(
+                    quantization.llm_int8_threshold
+                ),
+            )
+
+        if precision == "int4":
+            compute_dtype_map = {
+                "fp16": torch.float16,
+                "bf16": torch.bfloat16,
+                "fp32": torch.float32,
+            }
+
+            compute_dtype = compute_dtype_map[
+                quantization.bnb_4bit_compute_dtype
+            ]
+
+            return BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type=(
+                    quantization.bnb_4bit_quant_type
+                ),
+                bnb_4bit_compute_dtype=compute_dtype,
+                bnb_4bit_use_double_quant=(
+                    quantization.bnb_4bit_use_double_quant
+                ),
+            )
+
+        return None
 
     def load_model(self) -> None:
         if self._loaded:
@@ -64,27 +112,117 @@ class TransformersRunner(BaseRunner):
             "bf16": torch.bfloat16,
         }
 
-        if self.config.precision not in dtype_map:
-            raise ValueError(
-                f"Unsupported precision for TransformersRunner: "
-                f"{self.config.precision}"
+        if self.config.precision in {"int8", "int4"}:
+            if not torch.cuda.is_available():
+                raise RuntimeError(
+                    "CUDA is required for BitsAndBytes "
+                    "INT8/INT4 quantization."
+                )
+
+            if not self.config.device.startswith("cuda"):
+                raise RuntimeError(
+                    "BitsAndBytes quantization requires a CUDA device."
+                )
+
+            try:
+                bnb_version = importlib.metadata.version(
+                    "bitsandbytes"
+                )
+            except importlib.metadata.PackageNotFoundError as exc:
+                raise RuntimeError(
+                    "bitsandbytes is not installed. "
+                    "Install it using: uv pip install bitsandbytes"
+                ) from exc
+
+            quantization_config = (
+                self._get_quantization_config()
             )
 
-        model_dtype = dtype_map[self.config.precision]
+            model_dtype = (
+                torch.float16
+                if self.config.precision == "int8"
+                else {
+                    "fp16": torch.float16,
+                    "bf16": torch.bfloat16,
+                    "fp32": torch.float32,
+                }[
+                    self.config.quantization.bnb_4bit_compute_dtype
+                ]
+            )
+
+            self.quantization_metadata = {
+                "method": "bitsandbytes",
+                "precision": self.config.precision,
+                "bitsandbytes_version": bnb_version,
+                "device_map": "single_cuda_device",
+            }
+
+            if self.config.precision == "int8":
+                self.quantization_metadata.update({
+                    "llm_int8_threshold": (
+                        self.config.quantization.llm_int8_threshold
+                    ),
+                })
+
+            if self.config.precision == "int4":
+                self.quantization_metadata.update({
+                    "bnb_4bit_quant_type": (
+                        self.config.quantization.bnb_4bit_quant_type
+                    ),
+                    "bnb_4bit_compute_dtype": (
+                        self.config.quantization.bnb_4bit_compute_dtype
+                    ),
+                    "bnb_4bit_use_double_quant": (
+                        self.config.quantization.bnb_4bit_use_double_quant
+                    ),
+                })
+
+        else:
+            if self.config.precision not in dtype_map:
+                raise ValueError(
+                    "Unsupported precision for TransformersRunner: "
+                    f"{self.config.precision}"
+                )
+
+            model_dtype = dtype_map[self.config.precision]
+            quantization_config = None
+            self.quantization_metadata = {
+                "method": "none",
+                "precision": self.config.precision,
+            }
 
         self.tokenizer = AutoTokenizer.from_pretrained(
             self.config.model_id,
             revision=self.config.model_revision,
         )
 
+        load_kwargs: dict[str, Any] = {
+            "revision": self.config.model_revision,
+            "dtype": model_dtype,
+            "low_cpu_mem_usage": True,
+        }
+
+        if quantization_config is not None:
+            load_kwargs["quantization_config"] = (
+                quantization_config
+            )
+
+            # Keep the experiment on one GPU so that CPU offloading
+            # does not silently change the benchmark conditions.
+            load_kwargs["device_map"] = {
+                "": torch.device(self.config.device).index or 0
+            }
+
         self.model = AutoModelForCausalLM.from_pretrained(
             self.config.model_id,
-            revision=self.config.model_revision,
-            dtype=model_dtype,
-            low_cpu_mem_usage=True,
+            **load_kwargs,
         )
 
-        self.model.to(self.config.device)
+        # Quantized models are already placed by Accelerate.
+        # Calling model.to() on them is unsupported.
+        if quantization_config is None:
+            self.model.to(self.config.device)
+
         self.model.eval()
 
         self._synchronize_device()
@@ -95,11 +233,19 @@ class TransformersRunner(BaseRunner):
 
         self._loaded = True
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
-        if not self._loaded or self.model is None or self.tokenizer is None:
-            raise RuntimeError("Model must be loaded before generation.")
+    def generate(
+        self,
+        request: GenerationRequest,
+    ) -> GenerationResult:
+        if (
+            not self._loaded
+            or self.model is None
+            or self.tokenizer is None
+        ):
+            raise RuntimeError(
+                "Model must be loaded before generation."
+            )
 
-        # Request timing begins before tokenization and input preparation.
         request_start_ns = time.perf_counter_ns()
 
         inputs = self.tokenizer(
@@ -126,10 +272,10 @@ class TransformersRunner(BaseRunner):
         }
 
         if generation_config.do_sample:
-            generation_kwargs["temperature"] = generation_config.temperature
+            generation_kwargs["temperature"] = (
+                generation_config.temperature
+            )
 
-        # Ensure pending CUDA operations are complete before starting
-        # the generation-stage timer.
         self._synchronize_device()
 
         generation_start_ns = time.perf_counter_ns()
@@ -140,10 +286,7 @@ class TransformersRunner(BaseRunner):
                 **generation_kwargs,
             )
 
-        # Ensure asynchronous CUDA work is complete before stopping
-        # the generation timer.
         self._synchronize_device()
-
         end_ns = time.perf_counter_ns()
 
         output_token_ids = output[0, input_length:].tolist()
@@ -187,16 +330,19 @@ class TransformersRunner(BaseRunner):
         if torch.cuda.is_available():
             gpu_name = torch.cuda.get_device_name(0)
 
+        metadata = {
+            "torch_version": torch.__version__,
+            "transformers_version": transformers.__version__,
+            "cuda_available": torch.cuda.is_available(),
+            "gpu_name": gpu_name,
+            "model_load_seconds": self.model_load_seconds,
+            "quantization": self.quantization_metadata,
+        }
+
         return RuntimeInfo(
             backend="transformers",
             model_id=self.config.model_id,
             device=self.config.device,
             precision=self.config.precision,
-            metadata={
-                "torch_version": torch.__version__,
-                "transformers_version": transformers.__version__,
-                "cuda_available": torch.cuda.is_available(),
-                "gpu_name": gpu_name,
-                "model_load_seconds": self.model_load_seconds,
-            },
+            metadata=metadata,
         )
