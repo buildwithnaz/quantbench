@@ -29,15 +29,26 @@ class QuantizationConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Used by LLM.int8()
     llm_int8_threshold: float = Field(default=6.0, ge=0.0)
-
-    # Used by 4-bit quantization
     bnb_4bit_quant_type: Literal["nf4", "fp4"] = "nf4"
     bnb_4bit_compute_dtype: Literal[
         "fp16", "bf16", "fp32"
     ] = "fp16"
     bnb_4bit_use_double_quant: bool = False
+
+
+class LlamaCppConfig(BaseModel):
+    """Configuration for llama.cpp inference."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_path: str
+    n_gpu_layers: int = Field(default=99, ge=-1)
+    n_ctx: int = Field(default=2048, ge=1)
+    n_batch: int = Field(default=512, ge=1)
+    n_threads: int = Field(default=8, ge=1)
+    use_mmap: bool = True
+    verbose: bool = False
 
 
 class ExperimentConfig(BaseModel):
@@ -67,23 +78,22 @@ class ExperimentConfig(BaseModel):
     ] = "fp16"
 
     device: str = "cuda"
-
     prompts_file: str
 
     generation: GenerationConfig = Field(
         default_factory=GenerationConfig
     )
-
     benchmark: BenchmarkConfig = Field(
         default_factory=BenchmarkConfig
     )
-
     quantization: QuantizationConfig = Field(
         default_factory=QuantizationConfig
     )
 
+    llama_cpp: LlamaCppConfig | None = None
+
     @model_validator(mode="after")
-    def validate_quantization_backend(self):
+    def validate_backend_configuration(self):
         if self.precision in {"int8", "int4"}:
             if self.backend != "transformers":
                 raise ValueError(
@@ -96,6 +106,23 @@ class ExperimentConfig(BaseModel):
                     "BitsAndBytes INT8/INT4 experiments currently "
                     "require a CUDA device."
                 )
+
+        if self.backend == "llama_cpp":
+            if self.precision != "gguf":
+                raise ValueError(
+                    "The llama_cpp backend requires precision='gguf'."
+                )
+
+            if self.llama_cpp is None:
+                raise ValueError(
+                    "llama_cpp configuration is required when "
+                    "backend='llama_cpp'."
+                )
+
+        elif self.precision == "gguf":
+            raise ValueError(
+                "GGUF precision requires backend='llama_cpp'."
+            )
 
         return self
 

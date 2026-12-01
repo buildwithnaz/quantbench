@@ -29,6 +29,22 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def create_runner(config):
+    if config.backend == "transformers":
+        return TransformersRunner(config)
+
+    if config.backend == "llama_cpp":
+        from quantbench_engine.runners.llama_cpp_runner import (
+            LlamaCppRunner,
+        )
+
+        return LlamaCppRunner(config)
+
+    raise ValueError(
+        f"Unsupported inference backend: {config.backend}"
+    )
+
+
 def main() -> None:
     args = parse_args()
     config_path = args.config
@@ -38,11 +54,12 @@ def main() -> None:
     print("\n===== QUANTBENCH EXPERIMENT =====")
     print("Experiment:", config.experiment_id)
     print("Name:", config.name)
+    print("Backend:", config.backend)
     print("Model:", config.model_id)
     print("Precision:", config.precision)
     print("Device:", config.device)
 
-    runner = TransformersRunner(config)
+    runner = create_runner(config)
 
     monitor_manager = MonitorManager(
         interval_seconds=TELEMETRY_INTERVAL_SECONDS,
@@ -77,11 +94,16 @@ def main() -> None:
     print("\n===== PER-PROMPT METRICS =====")
     print(json.dumps(report.per_prompt_metrics, indent=2))
 
+    print("\n===== MEMORY METRICS =====")
+    print(json.dumps(report.memory_metrics, indent=2))
+
+    print("\n===== ENERGY METRICS =====")
+    print(json.dumps(report.energy_metrics, indent=2))
+
     print("\n===== PYTORCH MEMORY METRICS =====")
     print(json.dumps(report.torch_memory_metrics, indent=2))
 
     print("\n===== INDIVIDUAL RUNS =====")
-
     for run in report.individual_runs:
         print(f"\nPrompt: {run.prompt_id}")
         print("Iteration:", run.iteration)
@@ -108,7 +130,6 @@ def main() -> None:
     )
 
     telemetry_store = TelemetryStore()
-
     telemetry_path = telemetry_store.save(
         run_directory=run_dir,
         samples=manager.telemetry_samples,

@@ -1,0 +1,33 @@
+
+experiment_id: QB004
+name: Qwen 0.5B GGUF Q4_K_M
+description: Qwen2.5-0.5B-Instruct using llama.cpp with Q4_K_M quantization.
+
+backend: llama_cpp
+
+model_id: Qwen/Qwen2.5-0.5B-Instruct
+precision: gguf
+device: cuda
+
+prompts_file: prompts/benchmark_prompts.json
+
+generation:
+  max_new_tokens: 80
+  temperature: 0.0
+  do_sample: false
+  seed: 42
+
+benchmark:
+  warmup_runs: 2
+  measurement_runs: 5
+  batch_size: 1
+  concurrency: 1
+
+llama_cpp:
+  model_path: models/gguf/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf
+  n_gpu_layers: 99
+  n_ctx: 2048
+  n_batch: 512
+  n_threads: 8
+  use_mmap: true
+  verbose: false
